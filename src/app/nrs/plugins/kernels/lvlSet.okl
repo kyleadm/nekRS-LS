@@ -10,6 +10,27 @@
   }
 }
 
+// Compensate the TLSR source for the gradient-dependent part removed by
+// smooth normal regularisation; the original source is used when disabled.
+@kernel void tlsrCompensatedSource(const dlong Ntotal,
+                                   const dlong offset,
+                                   const dfloat eps,
+                                   @ restrict const dfloat *SIGN,
+                                   @ restrict const dfloat *GRAD,
+                                   @ restrict dfloat *SOURCE)
+{
+  for (dlong n = 0; n < Ntotal; ++n; @tile(p_blockSize, @outer, @inner)) {
+    if (n < Ntotal) {
+      const dfloat gx = GRAD[n + 0 * offset];
+      const dfloat gy = GRAD[n + 1 * offset];
+      const dfloat gz = GRAD[n + 2 * offset];
+      const dfloat grad2 = gx * gx + gy * gy + gz * gz;
+      const dfloat grad = sqrt(grad2);
+      SOURCE[n] = SIGN[n] * (1.0 - grad + grad2 / sqrt(grad2 + eps * eps));
+    }
+  }
+}
+
 // Mask a nodal field outside the CLS interface band. Used for both
 // characteristic velocities and quadrature weights.
 @kernel void maskCLSBandField(const dlong Ntotal,

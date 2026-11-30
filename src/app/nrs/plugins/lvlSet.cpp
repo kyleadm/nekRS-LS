@@ -27,6 +27,7 @@ static std::ostringstream errorLogger;
 static std::ostringstream valueErrorLogger;
 nrs_t *nrs;
 occa::kernel signlsKernel;
+occa::kernel tlsrCompensatedSourceKernel;
 occa::kernel maskCLSBandFieldKernel;
 occa::kernel normalVectorKernel;
 occa::kernel meshScalesKernel;
@@ -114,6 +115,7 @@ static std::vector<std::string> scalarKeys = {
   {"solvefrequency"},
   {"distancefactor"},
   {"normalregularization"},
+  {"normalsourcecompensation"},
   {"distancevelocity"},
   {"distanceregion"},
   {"regularizationfactor"},
@@ -275,6 +277,7 @@ void lvlSet::buildKernel(occa::properties _kernelInfo)
     std::string oklFile = "lvlSet";
 
     signlsKernel = buildKernel(kernelInfo, "signls", oklPath, oklFile);
+    tlsrCompensatedSourceKernel = buildKernel(kernelInfo, "tlsrCompensatedSource", oklPath, oklFile);
     maskCLSBandFieldKernel = buildKernel(kernelInfo, "maskCLSBandField", oklPath, oklFile);
     normalVectorKernel = buildKernel(kernelInfo, "normalVector", oklPath, oklFile);
     meshScalesKernel = buildKernel(kernelInfo, "meshScales", oklPath, oklFile);
@@ -694,6 +697,9 @@ void parseLvlSetSections()
         nekrsCheck(eps < 0.0, platform->comm.mpiComm(), EXIT_FAILURE,
                    "TLSR normalRegularization must be nonnegative (got %g)\n", eps);
         options.setArgs("TLSR NORMAL REGULARIZATION", value);
+      }
+      if (ini->extract(parScope, "normalSourceCompensation", value)) {
+        options.setArgs("TLSR NORMAL SOURCE COMPENSATION", upperCase(value));
       }
     }
 
@@ -1766,8 +1772,21 @@ void lvlSet_t::makeExplicit(double time, int tstep)
 
   const auto parPrefix = upperCase(this->name);
 
-  if(this->name == "tlsr")
-    this->o_EXT.copyFrom(o_signls, mesh->Nlocal); 
+  if(this->name == "tlsr") {
+    dfloat eps = 0.0;
+    platform->options.getArgs("TLSR NORMAL REGULARIZATION", eps);
+
+    if(eps > 0.0 && platform->options.compareArgs("TLSR NORMAL SOURCE COMPENSATION", "TRUE")) {
+      // Restore S(phi)(1 - |grad(phi)|) in the continuous equation while
+      // retaining regularised normals in the characteristic velocity.
+      auto o_grad = platform->deviceMemoryPool.reserve<dfloat>(3 * this->vFieldOffset);
+      opSEM::strongGrad(this->meshV, this->vFieldOffset, this->o_S, o_grad);
+      tlsrCompensatedSourceKernel(mesh->Nlocal, this->vFieldOffset, eps,
+                                 o_signls, o_grad, this->o_EXT);
+    } else {
+      this->o_EXT.copyFrom(o_signls, mesh->Nlocal);
+    }
+  }
                                                           
   if (evalRegularization("HPFRT", this->name)) {
     launchKernel("core-filterRTHex3D",
